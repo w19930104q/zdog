@@ -24,11 +24,20 @@ function noop() {}
 var CylinderGroup = Group.subclass({
   color: '#333',
   updateSort: true,
+  stroke: 1,
+  fill: false,
 });
 
 CylinderGroup.prototype.create = function() {
   Group.prototype.create.apply( this, arguments );
   this.pathCommands = [
+    new PathCommand( 'move', [ {} ] ),
+    new PathCommand( 'line', [ {} ] ),
+  ];
+  // Two independent tangent edges used for stroke-only / hollow cylinders.
+  this.edgePathCommands = [
+    new PathCommand( 'move', [ {} ] ),
+    new PathCommand( 'line', [ {} ] ),
     new PathCommand( 'move', [ {} ] ),
     new PathCommand( 'line', [ {} ] ),
   ];
@@ -47,22 +56,78 @@ CylinderGroup.prototype.renderCylinderSurface = function( ctx, renderer ) {
   var elem = this.getRenderElement( ctx, renderer );
   var frontBase = this.frontBase;
   var rearBase = this.rearBase;
-  var scale = frontBase.renderNormal.magnitude();
-  var strokeWidth = frontBase.diameter * scale + frontBase.getLineWidth();
-  // set path command render points
-  this.pathCommands[0].renderPoints[0].set( frontBase.renderOrigin );
-  this.pathCommands[1].renderPoints[0].set( rearBase.renderOrigin );
+  var isHollow = !this.fill;
+  var pathCommands,
+          strokeWidth,
+          lineCap;
+
+  if ( isHollow ) {
+    strokeWidth = frontBase.getLineWidth();
+    if ( !strokeWidth ) {
+      return;
+    }
+    pathCommands = this.edgePathCommands;
+    this.updateEdgePathPoints();
+    lineCap = 'round';
+  } else {
+    var scale = frontBase.renderNormal.magnitude();
+    strokeWidth = frontBase.diameter * scale + frontBase.getLineWidth();
+    pathCommands = this.pathCommands;
+    // set path command render points
+    this.pathCommands[0].renderPoints[0].set( frontBase.renderOrigin );
+    this.pathCommands[1].renderPoints[0].set( rearBase.renderOrigin );
+    lineCap = 'butt'; // nice rectangular surface
+  }
 
   if ( renderer.isCanvas ) {
-    ctx.lineCap = 'butt'; // nice
+    ctx.lineCap = lineCap;
+  } else if ( renderer.isSvg ) {
+    elem.setAttribute( 'stroke-linecap', lineCap );
+    elem.setAttribute( 'stroke-linejoin', 'round' );
   }
-  renderer.renderPath( ctx, elem, this.pathCommands );
+  renderer.renderPath( ctx, elem, pathCommands );
   renderer.stroke( ctx, elem, true, this.color, strokeWidth );
   renderer.end( ctx, elem );
 
   if ( renderer.isCanvas ) {
     ctx.lineCap = 'round'; // reset
   }
+};
+
+CylinderGroup.prototype.updateEdgePathPoints = function() {
+  var front = this.frontBase.renderOrigin;
+  var rear = this.rearBase.renderOrigin;
+  var deltaX = rear.x - front.x;
+  var deltaY = rear.y - front.y;
+  var axisLength = Math.sqrt( deltaX * deltaX + deltaY * deltaY );
+  var scale = this.frontBase.renderNormal.magnitude();
+  var radius = this.frontBase.diameter * scale/2;
+  var offsetX = 0;
+  var offsetY = 0;
+
+  if ( axisLength > 0.000001 ) {
+    // Screen-space perpendicular to the projected cylinder axis.
+    offsetX = -deltaY/axisLength * radius;
+    offsetY = deltaX/axisLength * radius;
+  }
+
+  var commands = this.edgePathCommands;
+  commands[0].renderPoints[0].set({
+    x: front.x + offsetX,
+    y: front.y + offsetY,
+  });
+  commands[1].renderPoints[0].set({
+    x: rear.x + offsetX,
+    y: rear.y + offsetY,
+  });
+  commands[2].renderPoints[0].set({
+    x: front.x - offsetX,
+    y: front.y - offsetY,
+  });
+  commands[3].renderPoints[0].set({
+    x: rear.x - offsetX,
+    y: rear.y - offsetY,
+  });
 };
 
 var svgURI = 'http://www.w3.org/2000/svg';
@@ -74,6 +139,7 @@ CylinderGroup.prototype.getRenderElement = function( ctx, renderer ) {
   if ( !this.svgElement ) {
     // create svgElement
     this.svgElement = document.createElementNS( svgURI, 'path' );
+    this.svgElement.setAttribute( 'stroke-linejoin', 'round' );
   }
   return this.svgElement;
 };
@@ -107,6 +173,8 @@ Cylinder.prototype.create = function( /* options */) {
   this.group = new CylinderGroup({
     addTo: this,
     color: this.color,
+    stroke: this.stroke,
+    fill: this.fill,
     visible: this.visible,
   });
   var baseZ = this.length / 2;
@@ -156,7 +224,34 @@ childProperties.forEach( function( property ) {
   } );
 } );
 
-// TODO child property setter for backface, frontBaseColor, & rearBaseColor
+Object.defineProperty( Cylinder.prototype, 'backface', {
+  get: function() {
+    return this._backface;
+  },
+  set: function( value ) {
+    this._backface = value;
+    if ( this.frontBase ) {
+      this.rearBase.backface = value;
+      // An explicit frontFace remains the front base's backface color/cull.
+      this.frontBase.backface = this._frontFace || value;
+    }
+  },
+} );
+
+Object.defineProperty( Cylinder.prototype, 'frontFace', {
+  get: function() {
+    return this._frontFace;
+  },
+  set: function( value ) {
+    this._frontFace = value;
+    if ( this.frontBase ) {
+      this.frontBase.backface = value || this._backface;
+    }
+  },
+} );
+
+// backface and frontFace use dedicated setters because they map differently
+// onto the front and rear cylinder bases.
 
 return Cylinder;
 

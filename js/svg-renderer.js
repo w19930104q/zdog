@@ -60,6 +60,7 @@ SvgRenderer.renderPath = function( svg, elem, pathCommands, isClosed ) {
 
 SvgRenderer.stroke = function( svg, elem, isStroke, color, lineWidth ) {
   if ( !isStroke ) {
+    elem.setAttribute( 'stroke', 'none' );
     return;
   }
   elem.setAttribute( 'stroke', color );

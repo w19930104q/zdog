@@ -18,12 +18,17 @@
 
 var TAU = utils.TAU;
 var onePoint = { x: 1, y: 1, z: 1 };
+// Incrementing id gives equal sort values a stable, creation-order tie-break.
+var idCount = 0;
 
 function Anchor( options ) {
   this.create( options || {} );
 }
 
 Anchor.prototype.create = function( options ) {
+  // Unique session id; also serves as the stable tie-breaker for equal z.
+  this.id = idCount;
+  idCount += 1;
   this.children = [];
   // set defaults & options
   utils.extend( this, this.constructor.defaults );
@@ -118,7 +123,9 @@ Anchor.prototype.updateGraph = function() {
 };
 
 Anchor.shapeSorter = function( a, b ) {
-  return a.sortValue - b.sortValue;
+  var idA = typeof a.id === 'number' ? a.id : 0;
+  var idB = typeof b.id === 'number' ? b.id : 0;
+  return a.sortValue - b.sortValue || idA - idB;
 };
 
 // custom getter to check for flatGraph before using it
@@ -230,7 +237,7 @@ function getSubclass( Super ) {
     Item.optionKeys = Super.optionKeys.slice( 0 );
     // add defaults keys to optionKeys, dedupe
     Object.keys( Item.defaults ).forEach( function( key ) {
-      if ( !Item.optionKeys.indexOf( key ) != 1 ) {
+      if ( Item.optionKeys.indexOf( key ) === -1 ) {
         Item.optionKeys.push( key );
       }
     } );
