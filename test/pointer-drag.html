@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Zdog pointer ownership regression</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      background: #f3f6fc;
+      color: #182235;
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    h1 { margin: 18px 24px 6px; font-size: 20px; }
+    p.lead { margin: 0 24px 12px; color: #52607a; }
+    .layout { position: relative; width: 940px; height: 640px; margin: 0 24px; }
+    .stage {
+      position: absolute;
+      left: 24px;
+      top: 76px;
+      width: 440px;
+      height: 320px;
+      overflow: hidden;
+      border: 2px solid #2f6fed;
+      border-radius: 18px;
+      background: linear-gradient(135deg, #dbeafe, #e0f2fe);
+      box-shadow: 0 18px 45px rgba(31, 58, 110, 0.16);
+    }
+    #model {
+      display: block;
+      width: 440px;
+      height: 320px;
+      touch-action: none;
+      cursor: grab;
+    }
+    #model.dragging { cursor: grabbing; }
+    .hint {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255, 255, 255, 0.18);
+      color: #1d4ed8;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-align: center;
+      pointer-events: auto;
+      touch-action: none;
+      user-select: none;
+      transition: background 120ms ease;
+    }
+    .hint.pressed { background: rgba(255, 255, 255, 0.36); }
+    .panel {
+      position: absolute;
+      left: 420px;
+      top: 200px;
+      z-index: 2;
+      width: 292px;
+      padding: 16px;
+      border: 1px solid #d8e0ef;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.96);
+      box-shadow: 0 16px 40px rgba(31, 58, 110, 0.14);
+    }
+    .panel h2 { margin: 0 0 10px; font-size: 15px; }
+    .row { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+    button {
+      min-width: 44px;
+      padding: 8px 12px;
+      border: 1px solid #c6d2e8;
+      border-radius: 10px;
+      background: #fff;
+      color: #1d4ed8;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:focus-visible, #keyboard-surface:focus-visible {
+      outline: 3px solid rgba(47, 111, 237, 0.35);
+      outline-offset: 2px;
+    }
+    #keyboard-surface {
+      padding: 10px;
+      border: 1px dashed #b9c7e2;
+      border-radius: 12px;
+      background: #f8faff;
+    }
+    .indicator {
+      display: inline-block;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: #22c55e;
+      transform-origin: center;
+    }
+    .indicator.gamepad { background: #a855f7; }
+    .readout {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: #eef3ff;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
+    #trail {
+      position: absolute;
+      left: 0;
+      top: 0;
+      z-index: 3;
+      width: 940px;
+      height: 640px;
+      pointer-events: none;
+    }
+    #trail-line {
+      fill: none;
+      stroke: #f97316;
+      stroke-width: 4;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 10 8;
+    }
+    #trail-start { fill: #16a34a; }
+    #trail-end { fill: #dc2626; }
+    #verdict {
+      position: absolute;
+      left: 24px;
+      top: 420px;
+      width: 440px;
+      min-height: 96px;
+      max-height: 210px;
+      overflow: auto;
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: #10233f;
+      color: #dbeafe;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
+    #verdict.pass { background: #14532d; color: #dcfce7; }
+    #verdict.fail { background: #7f1d1d; color: #fee2e2; }
+  </style>
+</head>
+<body>
+  <h1>模型预览指针归属回归</h1>
+  <p class="lead">透明提示层覆盖模型；拖动轨迹越过重叠的兄弟控制面板，并在模型外释放。键盘、手柄和旧鼠标/触摸回调独立计数。</p>
+
+  <main class="layout">
+    <section class="stage" id="stage" aria-label="模型预览">
+      <canvas id="model" width="440" height="320" aria-label="可拖拽旋转的 Zdog 模型"></canvas>
+      <div class="hint" id="hint">透明提示层<br />从这里按下并拖动</div>
+    </section>
+
+    <aside class="panel" id="panel" aria-label="兄弟控件">
+      <h2>兄弟控制面板</h2>
+      <div id="keyboard-surface" tabindex="0" aria-label="键盘控制区，使用左右方向键">
+        <div class="row">
+          <button id="key-left" type="button" aria-label="键盘左转">◀</button>
+          <button id="key-right" type="button" aria-label="键盘右转">▶</button>
+          <span class="indicator" id="key-indicator"></span>
+        </div>
+        <div class="readout" id="key-status">键盘：等待方向键</div>
+      </div>
+      <div class="row">
+        <span class="indicator gamepad" id="gamepad-indicator"></span>
+        <div class="readout" id="gamepad-status" style="flex:1">手柄：未输入</div>
+      </div>
+      <div class="readout" id="legacy-status">旧回调：等待事件</div>
+    </aside>
+
+    <svg id="trail" viewBox="0 0 940 640" aria-hidden="true">
+      <polyline id="trail-line" points="" />
+      <circle id="trail-start" r="7" cx="-20" cy="-20" />
+      <circle id="trail-end" r="7" cx="-20" cy="-20" />
+    </svg>
+
+    <div id="verdict">等待 Playwright 轨迹…</div>
+  </main>
+
+  <script src="../dist/zdog.dist.js"></script>
+  <script>
+    (function () {
+      var Zdog = window.Zdog;
+      var model = document.getElementById('model');
+      var hint = document.getElementById('hint');
+      var keyStatus = document.getElementById('key-status');
+      var gamepadStatus = document.getElementById('gamepad-status');
+      var legacyStatus = document.getElementById('legacy-status');
+      var keyIndicator = document.getElementById('key-indicator');
+      var gamepadIndicator = document.getElementById('gamepad-indicator');
+      var trailLine = document.getElementById('trail-line');
+      var trailStart = document.getElementById('trail-start');
+      var trailEnd = document.getElementById('trail-end');
+
+      var state = {
+        dragStartCount: 0,
+        dragMoveCount: 0,
+        dragEndCount: 0,
+        firstStart: null,
+        lastMove: null,
+        hintPointerDownCount: 0,
+        hintPointerUpCount: 0,
+        eventOrder: [],
+        keyEvents: [],
+        panelKeyEvents: 0,
+        buttonClicks: 0,
+        keyRotation: 0,
+        gamepadRotation: 0,
+        gamepadFrames: 0,
+        legacy: {
+          mousedown: 0,
+          mousemove: 0,
+          mouseup: 0,
+          touchstart: 0,
+          touchmove: 0,
+          touchend: 0,
+        },
+        trail: [],
+        initialRotation: null,
+        finalRotation: null,
+      };
+      window.__pointerDragCheck = state;
+
+      function addOrder(label) {
+        state.eventOrder.push(label);
+        if (state.eventOrder.length > 80) {
+          state.eventOrder.shift();
+        }
+      }
+
+      var illo = new Zdog.Illustration({
+        element: model,
+        dragRotate: true,
+        onDragStart: function (pointer) {
+          state.dragStartCount += 1;
+          state.firstStart = {
+            type: pointer && pointer.type,
+            pointerId: pointer && pointer.pointerId,
+            pointerType: pointer && pointer.pointerType,
+            pageX: pointer && pointer.pageX,
+            pageY: pointer && pointer.pageY,
+            targetId: pointer && pointer.target && pointer.target.id,
+            targetClass: pointer && pointer.target && pointer.target.className,
+          };
+          model.classList.add('dragging');
+          addOrder('zdog:dragstart#' + state.dragStartCount);
+        },
+        onDragMove: function (pointer, moveX, moveY) {
+          state.dragMoveCount += 1;
+          state.lastMove = {
+            type: pointer && pointer.type,
+            pointerId: pointer && pointer.pointerId,
+            pageX: pointer && pointer.pageX,
+            pageY: pointer && pointer.pageY,
+            moveX: moveX,
+            moveY: moveY,
+            targetId: pointer && pointer.target && pointer.target.id,
+            targetClass: pointer && pointer.target && pointer.target.className,
+          };
+        },
+        onDragEnd: function () {
+          state.dragEndCount += 1;
+          model.classList.remove('dragging');
+          addOrder('zdog:dragend#' + state.dragEndCount);
+        },
+      });
+      window.__illo = illo;
+      state.initialRotation = { x: illo.rotate.x, y: illo.rotate.y };
+
+      new Zdog.Box({
+        addTo: illo,
+        width: 132,
+        height: 132,
+        depth: 132,
+        stroke: 12,
+        color: '#ef4444',
+        leftFace: '#f97316',
+        rightFace: '#2563eb',
+        topFace: '#22c55e',
+        bottomFace: '#7c3aed',
+        frontFace: '#e11d48',
+        rearFace: '#0f766e',
+      });
+      illo.updateRenderGraph();
+      function renderModel() {
+        illo.updateRenderGraph();
+        requestAnimationFrame(renderModel);
+      }
+      requestAnimationFrame(renderModel);
+
+      hint.addEventListener('pointerdown', function (event) {
+        state.hintPointerDownCount += 1;
+        hint.classList.add('pressed');
+        addOrder('hint:pointerdown:' + event.pointerId);
+      });
+      hint.addEventListener('pointerup', function (event) {
+        state.hintPointerUpCount += 1;
+        hint.classList.remove('pressed');
+        addOrder('hint:pointerup:' + event.pointerId);
+      });
+      hint.addEventListener('pointercancel', function () {
+        hint.classList.remove('pressed');
+      });
+
+      window.addEventListener('keydown', function (event) {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
+          return;
+        }
+        state.keyEvents.push(event.key);
+        state.keyRotation += event.key === 'ArrowLeft' ? -0.25 : 0.25;
+        keyIndicator.style.transform = 'rotate(' + state.keyRotation + 'rad)';
+        keyStatus.textContent = '键盘：' + state.keyEvents.join('、') +
+          '  rotation=' + state.keyRotation.toFixed(2);
+        addOrder('window:keydown:' + event.key);
+      });
+      document.getElementById('keyboard-surface').addEventListener('keydown', function () {
+        state.panelKeyEvents += 1;
+      });
+      document.getElementById('key-left').addEventListener('click', function () {
+        state.buttonClicks += 1;
+        state.keyRotation -= 0.25;
+        keyIndicator.style.transform = 'rotate(' + state.keyRotation + 'rad)';
+        keyStatus.textContent = '按钮点击左转 rotation=' + state.keyRotation.toFixed(2);
+      });
+      document.getElementById('key-right').addEventListener('click', function () {
+        state.buttonClicks += 1;
+        state.keyRotation += 0.25;
+        keyIndicator.style.transform = 'rotate(' + state.keyRotation + 'rad)';
+        keyStatus.textContent = '按钮点击右转 rotation=' + state.keyRotation.toFixed(2);
+      });
+
+      var gamepad = {
+        connected: true,
+        id: 'Verification Gamepad',
+        index: 0,
+        axes: [0, 0],
+        buttons: [],
+      };
+      try {
+        navigator.getGamepads = function () { return [gamepad]; };
+      } catch (error) { /* test page only */ }
+      window.__setGamepadAxis = function (value) {
+        gamepad.axes[0] = value;
+      };
+      function gamepadFrame() {
+        var pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        var pad = pads && pads[0];
+        if (pad) {
+          state.gamepadFrames += 1;
+          var axis = pad.axes[0] || 0;
+          if (Math.abs(axis) > 0.2) {
+            state.gamepadRotation += axis * 0.08;
+            gamepadIndicator.style.transform =
+              'rotate(' + state.gamepadRotation + 'rad)';
+            gamepadStatus.textContent = '手柄：axisX=' + axis.toFixed(2) +
+              ' rotation=' + state.gamepadRotation.toFixed(2);
+          }
+        }
+        requestAnimationFrame(gamepadFrame);
+      }
+      requestAnimationFrame(gamepadFrame);
+
+      ['mousedown', 'mousemove', 'mouseup', 'touchstart', 'touchmove', 'touchend']
+        .forEach(function (type) {
+          window.addEventListener(type, function () {
+            state.legacy[type] += 1;
+            legacyStatus.textContent =
+              '旧回调 mousedown=' + state.legacy.mousedown +
+              ' mousemove=' + state.legacy.mousemove +
+              ' mouseup=' + state.legacy.mouseup +
+              ' touch=' + state.legacy.touchstart + '/' +
+              state.legacy.touchmove + '/' + state.legacy.touchend;
+          }, true);
+        });
+
+      var isTrailDragging = false;
+      window.addEventListener('pointerdown', function (event) {
+        isTrailDragging = true;
+        state.trail = [ { x: event.clientX, y: event.clientY, type: 'down' } ];
+        trailLine.setAttribute('points', event.clientX + ',' + event.clientY);
+        trailStart.setAttribute('cx', event.clientX);
+        trailStart.setAttribute('cy', event.clientY);
+      }, true);
+      window.addEventListener('pointermove', function (event) {
+        if ( !isTrailDragging ) {
+          return;
+        }
+        var last = state.trail[state.trail.length - 1];
+        if (!last || Math.abs(last.x - event.clientX) + Math.abs(last.y - event.clientY) > 2) {
+          state.trail.push({ x: event.clientX, y: event.clientY, type: 'move' });
+          trailLine.setAttribute('points', state.trail.map(function (point) {
+            return point.x + ',' + point.y;
+          }).join(' '));
+        }
+      }, true);
+      window.addEventListener('pointerup', function (event) {
+        isTrailDragging = false;
+        state.trail.push({ x: event.clientX, y: event.clientY, type: 'up' });
+        trailEnd.setAttribute('cx', event.clientX);
+        trailEnd.setAttribute('cy', event.clientY);
+        trailLine.setAttribute('points', state.trail.map(function (point) {
+          return point.x + ',' + point.y;
+        }).join(' '));
+      }, true);
+
+      window.__finishPointerCheck = function (verdict, details) {
+        state.finalRotation = { x: illo.rotate.x, y: illo.rotate.y };
+        var box = document.getElementById('verdict');
+        box.textContent = verdict + '\n' + JSON.stringify(details, null, 2);
+        box.className = verdict.indexOf('PASS') === 0 ? 'pass' : 'fail';
+      };
+    }());
+  </script>
+</body>
+</html>
