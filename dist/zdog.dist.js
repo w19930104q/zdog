@@ -405,12 +405,25 @@ return Vector;
 
 var TAU = utils.TAU;
 var onePoint = { x: 1, y: 1, z: 1 };
+// Monotonic identity for equal sort values. The primary order is always
+// sortValue (Z); this only makes ties deterministic across sort engines.
+var idCount = 0;
+
+function markGraphCacheDirty( node ) {
+  while ( node ) {
+    node._flatGraphDirty = true;
+    node = node.addTo;
+  }
+}
 
 function Anchor( options ) {
   this.create( options || {} );
 }
 
 Anchor.prototype.create = function( options ) {
+  this.id = idCount++;
+  // Derived flatGraph caches are valid only after the first commit.
+  this._flatGraphDirty = true;
   this.children = [];
   // set defaults & options
   utils.extend( this, this.constructor.defaults );
@@ -455,13 +468,29 @@ Anchor.prototype.addChild = function( shape ) {
   shape.remove(); // remove previous parent
   shape.addTo = this; // keep parent reference
   this.children.push( shape );
+  this.markGraphDirty();
 };
 
 Anchor.prototype.removeChild = function( shape ) {
   var index = this.children.indexOf( shape );
   if ( index != -1 ) {
     this.children.splice( index, 1 );
+    this.markGraphDirty();
   }
+};
+
+// Structural changes invalidate every derived graph cache on the parent
+// chain. The arrays themselves are rebuilt later at the frame commit, so
+// several adds, removes, and moves in one frame collapse into one refresh.
+Anchor.prototype.markGraphDirty = function() {
+  markGraphCacheDirty( this );
+};
+
+Anchor.prototype.commitFlatGraph = function() {
+  if ( this._flatGraphDirty || !this._flatGraph ) {
+    this.updateFlatGraph();
+  }
+  return this._flatGraph;
 };
 
 Anchor.prototype.remove = function() {
@@ -496,7 +525,7 @@ Anchor.prototype.transform = function( translation, rotation, scale ) {
 
 Anchor.prototype.updateGraph = function() {
   this.update();
-  this.updateFlatGraph();
+  this.commitFlatGraph();
   this.flatGraph.forEach( function( item ) {
     item.updateSortValue();
   } );
@@ -505,19 +534,28 @@ Anchor.prototype.updateGraph = function() {
 };
 
 Anchor.shapeSorter = function( a, b ) {
-  return a.sortValue - b.sortValue;
+  var sortDelta = a.sortValue - b.sortValue;
+  if ( sortDelta !== 0 ) {
+    return sortDelta;
+  }
+  // Keep equal-depth items in a stable identity order. Most scenes have
+  // distinct Z values, so this tie-break does not change Z ordering.
+  var idA = typeof a.id === 'number' ? a.id : 0;
+  var idB = typeof b.id === 'number' ? b.id : 0;
+  return idA - idB;
 };
 
 // custom getter to check for flatGraph before using it
 Object.defineProperty( Anchor.prototype, 'flatGraph', {
   get: function() {
-    if ( !this._flatGraph ) {
+    if ( this._flatGraphDirty || !this._flatGraph ) {
       this.updateFlatGraph();
     }
     return this._flatGraph;
   },
   set: function( graph ) {
     this._flatGraph = graph;
+    this._flatGraphDirty = false;
   },
 } );
 
@@ -1345,7 +1383,9 @@ Group.prototype.updateSortValue = function() {
   } );
   // average sort value of all points
   // def not geometrically correct, but works for me
-  this.sortValue = sortValueTotal / this.flatGraph.length;
+  var graphLength = this.flatGraph.length;
+  this.sortValue = graphLength ? sortValueTotal/graphLength :
+    this.renderOrigin.z;
 
   if ( this.updateSort ) {
     this.flatGraph.sort( Anchor.shapeSorter );

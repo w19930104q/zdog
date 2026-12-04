@@ -29,7 +29,9 @@ Group.prototype.updateSortValue = function() {
   } );
   // average sort value of all points
   // def not geometrically correct, but works for me
-  this.sortValue = sortValueTotal / this.flatGraph.length;
+  var graphLength = this.flatGraph.length;
+  this.sortValue = graphLength ? sortValueTotal/graphLength :
+    this.renderOrigin.z;
 
   if ( this.updateSort ) {
     this.flatGraph.sort( Anchor.shapeSorter );
