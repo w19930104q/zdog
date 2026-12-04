@@ -835,30 +835,82 @@ Illustration.prototype.setResize = function( resize ) {
   // add/remove event listener
   if ( resize ) {
     window.addEventListener( 'resize', this.resizeListener );
+    this.observeElementResize();
     this.onWindowResize();
   } else {
     window.removeEventListener( 'resize', this.resizeListener );
+    this.unobserveElementResize();
   }
+};
+
+Illustration.prototype.observeElementResize = function() {
+  if ( typeof ResizeObserver == 'undefined' || !this.element ) {
+    return;
+  }
+  if ( !this.resizeObserver ) {
+    var illustration = this;
+    this.resizeObserver = new ResizeObserver( function() {
+      illustration.onElementResize();
+    } );
+  }
+  this.resizeObserver.observe( this.element );
+};
+
+Illustration.prototype.unobserveElementResize = function() {
+  if ( this.resizeObserver && this.element ) {
+    this.resizeObserver.unobserve( this.element );
+  }
+};
+
+Illustration.prototype.onElementResize = function() {
+  var size = this.getMeasuredSize();
+  var width = Math.round( size.width );
+  var height = Math.round( size.height );
+  // The initial observation and render-driven attribute writes can report
+  // the same frame; only run the resize callback for a new measured size.
+  if ( width === this._measuredWidth && height === this._measuredHeight ) {
+    return;
+  }
+  this.onWindowResize();
 };
 
 // TODO debounce this?
 Illustration.prototype.onWindowResize = function() {
   this.setMeasuredSize();
   this.onResize( this.width, this.height );
+  // Resize callbacks commonly update zoom. Reapply the view frame after the
+  // callback so Canvas and SVG render the same visible coordinate range.
+  this.syncRendererSize();
+};
+
+Illustration.prototype.getMeasuredSize = function() {
+  var isFullscreen = this.resize == 'fullscreen';
+  if ( isFullscreen ) {
+    return {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    };
+  }
+  var rect = this.element.getBoundingClientRect();
+  return {
+    width: rect.width,
+    height: rect.height,
+  };
 };
 
 Illustration.prototype.setMeasuredSize = function() {
-  var width, height;
-  var isFullscreen = this.resize == 'fullscreen';
-  if ( isFullscreen ) {
-    width = window.innerWidth;
-    height = window.innerHeight;
-  } else {
-    var rect = this.element.getBoundingClientRect();
-    width = rect.width;
-    height = rect.height;
+  var size = this.getMeasuredSize();
+  this.setSize( size.width, size.height );
+  this._measuredWidth = this.width;
+  this._measuredHeight = this.height;
+};
+
+Illustration.prototype.syncRendererSize = function() {
+  if ( this.isCanvas ) {
+    this.setSizeCanvas( this.width, this.height );
+  } else if ( this.isSvg ) {
+    this.setSizeSvg( this.width, this.height );
   }
-  this.setSize( width, height );
 };
 
 // ----- render ----- //
@@ -892,13 +944,27 @@ Illustration.prototype.setSizeCanvas = function( width, height ) {
   this.width = width;
   this.height = height;
   // up-rez for hi-DPI devices
-  var pixelRatio = this.pixelRatio = window.devicePixelRatio || 1;
+  var pixelRatio = this.pixelRatio = this.getDevicePixelRatio();
   this.element.width = this.canvasWidth = width * pixelRatio;
   this.element.height = this.canvasHeight = height * pixelRatio;
   var needsHighPixelRatioSizing = pixelRatio > 1 && !this.resize;
   if ( needsHighPixelRatioSizing ) {
     this.element.style.width = width + 'px';
     this.element.style.height = height + 'px';
+  }
+};
+
+Illustration.prototype.getDevicePixelRatio = function() {
+  if ( typeof window == 'undefined' ) {
+    return 1;
+  }
+  return window.devicePixelRatio || 1;
+};
+
+Illustration.prototype.syncCanvasPixelRatio = function() {
+  var pixelRatio = this.getDevicePixelRatio();
+  if ( pixelRatio !== this.pixelRatio ) {
+    this.setSizeCanvas( this.width, this.height );
   }
 };
 
@@ -910,6 +976,7 @@ Illustration.prototype.renderGraphCanvas = function( item ) {
 };
 
 Illustration.prototype.prerenderCanvas = function() {
+  this.syncCanvasPixelRatio();
   var ctx = this.ctx;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -944,12 +1011,9 @@ Illustration.prototype.setSvg = function( element ) {
 Illustration.prototype.setSizeSvg = function( width, height ) {
   this.width = width;
   this.height = height;
-  var viewWidth = width / this.zoom;
-  var viewHeight = height / this.zoom;
-  var viewX = this.centered ? -viewWidth/2 : 0;
-  var viewY = this.centered ? -viewHeight/2 : 0;
-  this.element.setAttribute( 'viewBox', viewX + ' ' + viewY + ' ' +
-    viewWidth + ' ' + viewHeight );
+  var view = this.getViewBounds();
+  this.element.setAttribute( 'viewBox', view.x + ' ' + view.y + ' ' +
+    view.width + ' ' + view.height );
   if ( this.resize ) {
     // remove size attributes, let size be determined by viewbox
     this.element.removeAttribute('width');
@@ -960,8 +1024,22 @@ Illustration.prototype.setSizeSvg = function( width, height ) {
   }
 };
 
+Illustration.prototype.getViewBounds = function() {
+  var viewWidth = this.width / this.zoom;
+  var viewHeight = this.height / this.zoom;
+  return {
+    x: this.centered ? -viewWidth/2 : 0,
+    y: this.centered ? -viewHeight/2 : 0,
+    width: viewWidth,
+    height: viewHeight,
+  };
+};
+
 Illustration.prototype.renderGraphSvg = function( item ) {
   item = item || this;
+  // Keep the exported viewBox aligned with the current zoom and measured
+  // frame. Zoom may be updated by onResize between explicit setSize calls.
+  this.setSizeSvg( this.width, this.height );
   empty( this.element );
   this.onPrerender( this.element );
   Anchor.prototype.renderGraphSvg.call( item, this.element );
@@ -996,12 +1074,22 @@ Illustration.prototype.dragStart = function( /* event, pointer */) {
 Illustration.prototype.dragMove = function( event, pointer ) {
   var moveX = pointer.pageX - this.dragStartX;
   var moveY = pointer.pageY - this.dragStartY;
-  var displaySize = Math.min( this.width, this.height );
+  var displaySize = this.getDragDisplaySize();
   var moveRY = moveX/displaySize * TAU;
   var moveRX = moveY/displaySize * TAU;
   this.dragRotate.rotate.x = this.dragStartRX - moveRX;
   this.dragRotate.rotate.y = this.dragStartRY - moveRY;
   Dragger.prototype.dragMove.apply( this, arguments );
+};
+
+Illustration.prototype.getDragDisplaySize = function() {
+  var rect = null;
+  if ( this.element && typeof this.element.getBoundingClientRect == 'function' ) {
+    rect = this.element.getBoundingClientRect();
+  }
+  var width = rect && rect.width > 0 ? Math.round( rect.width ) : this.width;
+  var height = rect && rect.height > 0 ? Math.round( rect.height ) : this.height;
+  return Math.min( width, height );
 };
 
 return Illustration;
